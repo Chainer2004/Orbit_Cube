@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Cube and nine rings</title>
+<meta name="claude:search" content="Orbit Cube, a twisty cube puzzle shown in 3D beside a nine-ring diagram of its 54 stickers. Turn faces, scramble and undo, and watch the stickers travel around the rings.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#172033;--panel:#212c45;--ink:#eef1f8;--line:#58668a;--hi:#8fd3ff;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:Outfit,system-ui,sans-serif}
+main{max-width:1100px;margin:auto;padding:20px}
+.sub{margin:0 0 14px}
+#help{min-width:0;width:28px;height:28px;padding:0;border-radius:50%;margin-left:6px}
+#about{position:absolute;left:20px;right:20px;max-width:560px;z-index:2;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 16px;line-height:1.6;box-shadow:0 10px 30px #0008}
+main{position:relative}
+h1{font-size:1.6rem;font-weight:600;margin:0 0 4px}
+.views{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}
+.views>*{width:100%;aspect-ratio:1;background:var(--panel);border-radius:18px}
+#cube{touch-action:none;cursor:grab;overflow:hidden}
+.row{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:14px}
+button{font:600 1rem Outfit,system-ui,sans-serif;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 16px;min-width:52px;cursor:pointer}
+button:hover,button:focus-visible{border-color:var(--hi);outline:2px solid var(--hi)}
+p{text-align:center;min-height:1.4em;overflow-wrap:anywhere}
+select{font:600 1rem Outfit,system-ui,sans-serif;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px}
+#hist{max-height:7em;overflow-y:scroll;border:1px solid var(--line);border-radius:10px;padding:8px 12px;line-height:1.6}
+circle.ring{fill:none;stroke:var(--line);stroke-width:.012}
+circle.on{stroke:var(--hi);stroke-width:.03}
+text{font-size:.055px;fill:var(--ink);text-anchor:middle}
+.nolabels text{display:none}
+</style>
+</head>
+<body>
+<main>
+<h1>Orbit Cube</h1>
+<div class="sub">A twisty cube puzzle with nine rings. <button id="help" aria-label="How it works" aria-expanded="false" aria-controls="about">?</button></div>
+<div id="about" hidden>
+<b>What’s happening:</b> the 3D cube and the rings show the same puzzle. Each of the 54 dots is one sticker on the cube. When you turn a face, 12 stickers travel around one ring and the 9 on that face shuffle with them.<br>
+<b>Goal:</b> scramble it, then get every face of the cube back to a single colour.<br>
+<b>Controls:</b> R, L, U, D, F and B turn the right, left, up, down, front and back faces clockwise; ’ turns the other way. Hover over a move to preview it, and drag the cube to look around.
+</div>
+<div class="views">
+<svg id="rings" viewBox="-1.5 -1.75 3 3" role="img" aria-label="Nine-ring diagram"></svg>
+<div id="cube" aria-label="3D cube, drag to rotate"></div>
+</div>
+<div class="row" id="moves"></div>
+<div class="row"><select id="steps" aria-label="Scramble the cube"></select><button id="undo">Undo</button><button id="reset">Reset cube</button><button id="view">Reset view</button><button id="lab">Labels</button><select id="helper" aria-label="Helper style"><option value="" disabled selected>Helper…</option><option value="curve">✓ Curved</option><option value="chev">Chevrons</option><option value="flat">Flat arrows</option><option value="nudge">Nudge</option><option value="off">Off</option></select></div>
+<p id="hist" tabindex="0">Drag the cube to look around.</p>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const N={F:[0,0,1],B:[0,0,-1],R:[1,0,0],L:[-1,0,0],U:[0,1,0],D:[0,-1,0]};
+const BASIS={F:[[1,0,0],[0,1,0]],B:[[-1,0,0],[0,1,0]],R:[[0,0,-1],[0,1,0]],L:[[0,0,1],[0,1,0]],U:[[1,0,0],[0,0,-1]],D:[[1,0,0],[0,0,1]]};
+const COL={F:'#1fae5b',B:'#2f6fe0',R:'#e23b3b',L:'#ff8a1f',U:'#f4f4f4',D:'#ffd426'};
+const RAD=[1,.85,.7], CEN=[[0,.65],[-.4,-.1],[.4,-.1]];
+const key=(p,n)=>p+'|'+n;
+const V=a=>new THREE.Vector3(...a);
+
+// Ring slot for each cube position (port of calculate_ring_positions)
+const slot={}, home=[];
+[[0,1,'F','B'],[0,2,'R','L'],[1,2,'U','D']].forEach(([a,b,pos,neg],pair)=>{
+  const [x1,y1]=CEN[a],[x2,y2]=CEN[b],dx=x2-x1,dy=y2-y1,d=Math.hypot(dx,dy);
+  RAD.forEach((r1,row)=>RAD.forEach((r2,col)=>{
+    const s=(r1*r1-r2*r2+d*d)/(2*d),h=Math.sqrt(Math.max(0,r1*r1-s*s));
+    const px=x1+s*dx/d,py=y1+s*dy/d;
+    [1,-1].forEach(k=>{
+      const x=px-k*dy*h/d,y=py+k*dx*h/d;
+      const f=dx*(y-(y1+y2)/2)-dy*(x-(x1+x2)/2)>0?pos:neg;
+      const g='ABCDEF'['FBRLUD'.indexOf(f)];
+      const [cr,cc]=g==='A'||g==='C'?[2-row,2-col]:g==='B'||g==='D'?[2-row,col]:g==='E'?[col,2-row]:[2-col,2-row];
+      const n=N[f],[rt,up]=BASIS[f];
+      const p=n.map((v,i)=>v+(cc-1)*rt[i]+(1-cr)*up[i]);
+      slot[key(p,n)]=[x,y];
+      home.push({id:g+'0'+(cr*3+cc+1),f,p,n});
+    });
+  }));
+});
+
+const svg=document.getElementById('rings');
+function el(tag,attrs){const e=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const k in attrs)e.setAttribute(k,attrs[k]);svg.appendChild(e);return e}
+const circles=[];
+CEN.forEach(([x,y])=>RAD.forEach(r=>circles.push({x,y,r,e:el('circle',{cx:x,cy:-y,r,class:'ring'})})));
+
+const box=document.getElementById('cube');
+const scene=new THREE.Scene(), cam=new THREE.PerspectiveCamera(32,1,.1,100);
+cam.position.z=13;
+const gl=new THREE.WebGLRenderer({antialias:true,alpha:true});
+gl.setPixelRatio(Math.min(devicePixelRatio,2));
+box.appendChild(gl.domElement);
+const world=new THREE.Group(); scene.add(world);
+// Default view: green (F) on top, yellow (D) on the left, red (R) on the right
+const HOME=new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().set(
+  Math.SQRT1_2,Math.SQRT1_2,0,0,
+  -1/Math.sqrt(6),1/Math.sqrt(6),2/Math.sqrt(6),0,
+  1/Math.sqrt(3),-1/Math.sqrt(3),1/Math.sqrt(3),0,
+  0,0,0,1));
+world.quaternion.copy(HOME);
+scene.add(new THREE.HemisphereLight(0xffffff,0x667099,.85));
+const sun=new THREE.DirectionalLight(0xffffff,.35); sun.position.set(3,5,6); scene.add(sun);
+const draw=()=>gl.render(scene,cam);
+new ResizeObserver(()=>{const s=box.clientWidth;gl.setSize(s,s);draw()}).observe(box);
+
+function rounded(s,r){const q=new THREE.Shape(),a=s/2;
+  q.moveTo(-a+r,-a);q.lineTo(a-r,-a);q.quadraticCurveTo(a,-a,a,-a+r);q.lineTo(a,a-r);q.quadraticCurveTo(a,a,a-r,a);
+  q.lineTo(-a+r,a);q.quadraticCurveTo(-a,a,-a,a-r);q.lineTo(-a,-a+r);q.quadraticCurveTo(-a,-a,-a+r,-a);
+  return new THREE.ShapeGeometry(q)}
+function label(t){const c=document.createElement('canvas');c.width=c.height=128;const x=c.getContext('2d');
+  x.font='600 34px sans-serif';x.textAlign='center';x.textBaseline='middle';x.fillStyle='#111';x.fillText(t,64,64);
+  return new THREE.Mesh(new THREE.PlaneGeometry(.85,.85),new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(c),transparent:true,depthWrite:false}))}
+
+const cubies={}, shape=rounded(.86,.16), dark=new THREE.MeshLambertMaterial({color:0x0c0f18});
+let stickers, history=[], queue=[], busy=false, labels=true;
+
+function build(){
+  world.clear(); for(const k in cubies)delete cubies[k];
+  svg.querySelectorAll('.dot').forEach(e=>e.remove());
+  stickers=home.map(h=>{
+    let c=cubies[h.p];
+    if(!c){c=cubies[h.p]=new THREE.Group();c.position.copy(V(h.p));c.add(new THREE.Mesh(new THREE.BoxGeometry(.97,.97,.97),dark));world.add(c)}
+    const m=new THREE.Group(), t=label(h.id);
+    m.add(new THREE.Mesh(shape,new THREE.MeshLambertMaterial({color:COL[h.f]})));
+    t.position.z=.005;t.visible=labels;m.add(t);
+    m.position.copy(V(h.n).multiplyScalar(.49));
+    m.quaternion.setFromUnitVectors(V([0,0,1]),V(h.n));
+    c.add(m);
+    const dot=el('circle',{r:.042,fill:COL[h.f],stroke:'#0c0f18','stroke-width':.008,class:'dot'});
+    const txt=el('text',{class:'dot'}); txt.textContent=h.id;
+    const s={f:h.f,p:h.p,n:h.n,c,t,dot,txt}; place(s,slot[key(s.p,s.n)]); return s;
+  });
+  draw();
+}
+function place(s,[x,y]){s.dot.setAttribute('cx',x);s.dot.setAttribute('cy',-y);s.txt.setAttribute('x',x);s.txt.setAttribute('y',.09-y)}
+
+function path(a,b,t,face,cw){
+  if(Math.hypot(b[0]-a[0],b[1]-a[1])<1e-9)return a;
+  const i=circles.findIndex(c=>[a,b].every(q=>Math.abs(Math.hypot(q[0]-c.x,q[1]-c.y)-c.r)<1e-5));
+  if(i>=0){const c=circles[i],a0=Math.atan2(a[1]-c.y,a[0]-c.x);
+    let d=Math.atan2(b[1]-c.y,b[0]-c.x)-a0; d=Math.atan2(Math.sin(d),Math.cos(d));
+    if(i==={R:3,D:0,B:6}[face]){if(cw&&d<0)d+=2*Math.PI;if(!cw&&d>0)d-=2*Math.PI}
+    return [c.x+c.r*Math.cos(a0+d*t),c.y+c.r*Math.sin(a0+d*t)]}
+  const dx=b[0]-a[0],dy=b[1]-a[1],mx=(a[0]+b[0])/2-dy*.22,my=(a[1]+b[1])/2+dx*.22,q=1-t;
+  return [q*q*a[0]+2*q*t*mx+t*t*b[0],q*q*a[1]+2*q*t*my+t*t*b[1]];
+}
+
+function next(){
+  if(busy||!queue.length)return;
+  const {face,cw,record}=queue.shift(); busy=true;
+  const n=N[face],ax=n.findIndex(v=>v),sign=n[ax],angle=(cw?-sign:sign)*Math.PI/2;
+  const axis=V([0,1,2].map(i=>+(i===ax)));
+  const rot=v=>V(v).applyAxisAngle(axis,angle).toArray().map(x=>Math.round(x)||0);
+  const layer=Object.values(cubies).filter(c=>Math.round(c.position.getComponent(ax))===sign)
+    .map(c=>({c,p:c.position.clone(),q:c.quaternion.clone()}));
+  const moving=stickers.filter(s=>s.p[ax]===sign).map(s=>{const p=rot(s.p),m=rot(s.n);return {s,p,m,a:slot[key(s.p,s.n)],b:slot[key(p,m)]}});
+  const start=performance.now();
+  (function frame(now){
+    const u=Math.min(1,Math.max(0,(now-start)/375)),t=u*u*(3-2*u);
+    const turn=new THREE.Quaternion().setFromAxisAngle(axis,angle*t);
+    layer.forEach(l=>{l.c.position.copy(l.p).applyQuaternion(turn);l.c.quaternion.copy(turn).multiply(l.q)});
+    moving.forEach(m=>place(m.s,path(m.a,m.b,t,face,cw)));
+    draw();
+    if(u<1)return requestAnimationFrame(frame);
+    layer.forEach(l=>l.c.position.round());
+    moving.forEach(m=>{m.s.p=m.p;m.s.n=m.m});
+    if(record)history.push(face+(cw?'':'’'));
+    show(); busy=false; next();
+  })(start);
+}
+function move(face,cw,record=true){stopNudge();queue.push({face,cw,record});next()}
+function show(){hist.textContent=history.length?history.length+' moves: '+history.join(' '):'Drag the cube to look around.';hist.scrollTop=hist.scrollHeight}
+
+// +1 = stickers travel anticlockwise on the face's ring, -1 = clockwise
+function direction(face,cw){
+  const c=circles[{R:3,L:5,U:2,D:0,F:8,B:6}[face]],n=N[face],ax=n.findIndex(v=>v),sign=n[ax];
+  const axis=V([0,1,2].map(i=>+(i===ax)));
+  const rot=v=>V(v).applyAxisAngle(axis,(cw?-sign:sign)*Math.PI/2).toArray().map(x=>Math.round(x)||0);
+  const on=q=>Math.abs(Math.hypot(q[0]-c.x,q[1]-c.y)-c.r)<1e-5;
+  let total=0;
+  home.filter(h=>h.p[ax]===sign).forEach(h=>{
+    const a=slot[key(h.p,h.n)],b=slot[key(rot(h.p),rot(h.n))];
+    if(!on(a)||!on(b))return;
+    if('RDB'.includes(face)){total+=cw?1:-1;return}
+    const d=Math.atan2(b[1]-c.y,b[0]-c.x)-Math.atan2(a[1]-c.y,a[0]-c.x);
+    total+=Math.sign(Math.atan2(Math.sin(d),Math.cos(d)));
+  });
+  return Math.sign(total);
+}
+// On the cube: dim everything outside the turning layer and add arrows around it
+const helpers=new THREE.Group();
+function shade(test){stickers.forEach(s=>s.t.parent.children[0].material.color.set(COL[s.f]).multiplyScalar(test(s)?1:.3))}
+let helperMode='curve';
+const mode=()=>helperMode;
+document.getElementById('helper').onchange=e=>{
+  helperMode=e.target.value;
+  [...e.target.options].slice(1).forEach(o=>o.text=(o.value===helperMode?'✓ ':'')+o.text.replace('✓ ',''));
+  e.target.selectedIndex=0;
+};
+let raf=0,saved=[];
+function stopNudge(){cancelAnimationFrame(raf);saved.forEach(l=>{l.c.position.copy(l.p);l.c.quaternion.copy(l.q)});saved=[]}
+function cone(pos,dir,r,h,color){
+  const m=new THREE.Mesh(new THREE.ConeGeometry(r,h,16),new THREE.MeshBasicMaterial({color}));
+  m.position.copy(pos);m.quaternion.setFromUnitVectors(V([0,1,0]),dir);helpers.add(m);
+}
+function cubeHelp(face,cw){
+  const n=N[face],ax=n.findIndex(v=>v),sign=n[ax],spin=cw?-sign:sign,style=mode();
+  const axis=V([0,1,2].map(i=>+(i===ax)));
+  shade(s=>s.p[ax]===sign);
+  const u=V([0,1,2].map(i=>+(i===(ax+1)%3))),v=axis.clone().cross(u);
+  if(style==='curve'){
+    const at=a=>V(n).addScaledVector(u,2.3*Math.cos(a)).addScaledVector(v,2.3*Math.sin(a));
+    const pts=[];for(let i=0;i<=48;i++)pts.push(at(spin*i/48*Math.PI*1.5));
+    helpers.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts),64,.06,8),new THREE.MeshBasicMaterial({color:0x8fd3ff})));
+    const end=spin*Math.PI*1.5;
+    cone(at(end),v.clone().multiplyScalar(Math.cos(end)).addScaledVector(u,-Math.sin(end)).multiplyScalar(spin),.22,.5,0x8fd3ff);
+  }
+  if(style==='chev'||style==='flat')[u,v,u.clone().negate(),v.clone().negate()].forEach(out=>{
+    const dir=axis.clone().cross(out).multiplyScalar(spin);
+    if(style==='chev')[-.8,0,.8].forEach(o=>cone(V(n).addScaledVector(out,1.56).addScaledVector(dir,o),dir,.12,.28,0x8fd3ff));
+    else{
+      const q=new THREE.Shape();
+      [[-1.1,-.07],[.6,-.07],[.6,-.24],[1.15,0],[.6,.24],[.6,.07],[-1.1,.07]].forEach(([x,y],i)=>i?q.lineTo(x,y):q.moveTo(x,y));
+      const m=new THREE.Mesh(new THREE.ShapeGeometry(q),new THREE.MeshBasicMaterial({color:0x8fd3ff}));
+      m.position.copy(V(n)).addScaledVector(out,1.52);
+      m.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(dir,out.clone().cross(dir),out));
+      helpers.add(m);
+    }
+  });
+  if(style==='nudge'){
+    saved=Object.values(cubies).filter(c=>Math.round(c.position.getComponent(ax))===sign).map(c=>({c,p:c.position.clone(),q:c.quaternion.clone()}));
+    const start=performance.now();
+    (function wiggle(now){
+      const t=(Math.max(0,now-start)%1100)/1100,a=t<.65?Math.sin(t/.65*Math.PI)*.35:0;
+      const turn=new THREE.Quaternion().setFromAxisAngle(axis,spin*a);
+      saved.forEach(l=>{l.c.position.copy(l.p).applyQuaternion(turn);l.c.quaternion.copy(turn).multiply(l.q)});
+      draw();raf=requestAnimationFrame(wiggle);
+    })(start);
+  }
+  world.add(helpers);draw();
+}
+function noArrow(){stopNudge();svg.querySelectorAll('.arrow').forEach(e=>e.remove());
+  helpers.clear();world.remove(helpers);shade(()=>true);draw()}
+function arrow(face,cw){
+  noArrow();if(mode()==='off')return;cubeHelp(face,cw);
+  const c=circles[{R:3,L:5,U:2,D:0,F:8,B:6}[face]],s=direction(face,cw);
+  const mid=Math.atan2(c.y-.15,c.x);
+  const at=(a,rad)=>(c.x+rad*Math.cos(a))+','+-(c.y+rad*Math.sin(a));
+  // three small arrowheads, evenly spaced on the ring itself
+  [0,1,2].forEach(k=>{const a=mid+k*2*Math.PI/3;
+  el('polygon',{points:[at(a+s*.04/c.r,c.r),at(a-s*.03/c.r,c.r+.038),at(a-s*.03/c.r,c.r-.038)].join(' '),class:'arrow',fill:'#8fd3ff'});
+  });
+}
+
+const hist=document.getElementById('hist');
+['R','L','U','D','F','B'].forEach(f=>{
+  const pair=document.getElementById('moves').appendChild(document.createElement('span'));
+  pair.style.cssText='display:flex;gap:2px;margin:0 4px';
+  [true,false].forEach(cw=>{
+  const b=document.createElement('button'),c=circles[{R:3,L:5,U:2,D:0,F:8,B:6}[f]];
+  b.textContent=f+(cw?'':'’');
+  b.onclick=()=>{if(!busy)move(f,cw)};
+  b.onpointerenter=b.onfocus=()=>{if(mode()!=='off')c.e.classList.add('on');arrow(f,cw)};
+  b.onpointerleave=b.onblur=()=>{c.e.classList.remove('on');noArrow()};
+  pair.appendChild(b);
+  });
+});
+const steps=document.getElementById('steps');
+steps.add(new Option('Scramble…',''));
+for(let i=1;i<=20;i++)steps.add(new Option(i+(i>1?' moves':' move'),i));
+steps.options[0].disabled=true;
+steps.onchange=()=>{if(busy){steps.selectedIndex=0;return}let last;
+  for(let i=0;i<+steps.value;i++){let f;do f='RLUDFB'[Math.random()*6|0];while(f===last);last=f;move(f,Math.random()<.5)}steps.selectedIndex=0};
+document.getElementById('undo').onclick=()=>{if(busy||!history.length)return;const m=history.pop();show();move(m[0],m.length>1,false)};
+document.getElementById('reset').onclick=()=>{if(busy)return;history=[];build();show()};
+document.getElementById('lab').onclick=()=>{labels=!labels;stickers.forEach(s=>s.t.visible=labels);svg.classList.toggle('nolabels',!labels);draw()};
+
+document.getElementById('view').onclick=()=>{world.quaternion.copy(HOME);draw()};
+
+let last;
+box.onpointerdown=e=>{last=[e.clientX,e.clientY];box.setPointerCapture(e.pointerId)};
+box.onpointerup=box.onpointercancel=()=>last=null;
+box.onpointermove=e=>{if(!last)return;
+  const q=new THREE.Quaternion().setFromEuler(new THREE.Euler((e.clientY-last[1])*.008,(e.clientX-last[0])*.008,0));
+  world.quaternion.premultiply(q);last=[e.clientX,e.clientY];draw()};
+const help=document.getElementById('help');
+const about=open=>{document.getElementById('about').hidden=!open;help.setAttribute('aria-expanded',open)};
+help.onpointerenter=help.onfocus=()=>about(true);
+help.onpointerleave=help.onblur=()=>about(false);
+help.onclick=()=>{help.focus();about(true)};
+build();
+</script>
+</body>
+</html>
