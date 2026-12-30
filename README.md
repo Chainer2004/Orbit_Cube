@@ -1,0 +1,1 @@
+What’s happening: The 3D cube and the rings show the same puzzle. Each of the 54 dots is one sticker on the cube. When you turn a face, 12 stickers travel around one ring and the 9 on that face shuffle with them.
